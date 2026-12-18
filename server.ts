@@ -1344,22 +1344,34 @@ app.post("/api/orders/send-notification", async (req, res) => {
 
     console.log(`[Order Notification] Sending confirmation for order: ${orderNumber} to: ${email}`);
 
+    const escapeHtml = (val: unknown) =>
+      String(val ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
     // Build items HTML for Customer Email
     const itemsHtml = Array.isArray(items) ? items.map((item: any) => {
-      const details = [];
-      if (item.selectedSize) details.push(`Vel: ${item.selectedSize}`);
-      if (item.selectedColor) details.push(`Boja: ${item.selectedColor}`);
-      const detailsStr = details.length > 0 ? ` <span style="font-size: 11px; color: #a1a1aa; font-family: 'Outfit', sans-serif;">(${details.join(", ")})</span>` : "";
+      const sizeVal = item.selectedSize || item.size || "";
+      const colorVal = item.selectedColor || item.color || "";
+      const details: string[] = [];
+      if (sizeVal) details.push(`Veličina: <span style="color: #e4e4e7;">${escapeHtml(sizeVal)}</span>`);
+      if (colorVal) details.push(`Boja: <span style="color: #e4e4e7;">${escapeHtml(colorVal)}</span>`);
+      const detailsHtml = details.length > 0
+        ? `<div style="margin-top: 4px; font-size: 12px; color: #a1a1aa; font-family: 'Outfit', sans-serif;">${details.join(' &nbsp;•&nbsp; ')}</div>`
+        : "";
       
       return `
         <tr style="border-bottom: 1px solid #222222;">
           <td style="padding: 14px 0; color: #ffffff; line-height: 1.4; font-family: 'Outfit', sans-serif; font-size: 14px;">
-            <strong style="font-weight: 400; color: #ffffff;">${item.name || "Artikal"}</strong>${detailsStr}
+            <strong style="font-weight: 400; color: #ffffff;">${escapeHtml(item.name || "Artikal")}</strong>${detailsHtml}
           </td>
-          <td style="padding: 14px 0; text-align: center; color: #a1a1aa; font-family: 'Outfit', sans-serif; font-size: 14px;">
+          <td style="padding: 14px 0; text-align: center; color: #a1a1aa; font-family: 'Outfit', sans-serif; font-size: 14px; vertical-align: top;">
             ${item.quantity || 1}
           </td>
-          <td style="padding: 14px 0; text-align: right; color: #ffffff; font-family: 'Outfit', sans-serif; font-weight: bold; font-size: 14px;">
+          <td style="padding: 14px 0; text-align: right; color: #ffffff; font-family: 'Outfit', sans-serif; font-weight: bold; font-size: 14px; vertical-align: top;">
             ${(item.price || 0) * (item.quantity || 1)} RSD
           </td>
         </tr>
@@ -1368,20 +1380,24 @@ app.post("/api/orders/send-notification", async (req, res) => {
 
     // Build items HTML for Admin Email
     const itemsHtmlAdmin = Array.isArray(items) ? items.map((item: any) => {
-      const details = [];
-      if (item.selectedSize) details.push(`Vel: ${item.selectedSize}`);
-      if (item.selectedColor) details.push(`Boja: ${item.selectedColor}`);
-      const detailsStr = details.length > 0 ? ` (${details.join(", ")})` : "";
+      const sizeVal = item.selectedSize || item.size || "";
+      const colorVal = item.selectedColor || item.color || "";
+      const details: string[] = [];
+      if (sizeVal) details.push(`Veličina: <strong style="color: #ffffff;">${escapeHtml(sizeVal)}</strong>`);
+      if (colorVal) details.push(`Boja: <strong style="color: #ffffff;">${escapeHtml(colorVal)}</strong>`);
+      const detailsHtml = details.length > 0
+        ? `<div style="margin-top: 3px; font-size: 12px; color: #a1a1aa; font-family: 'Outfit', sans-serif;">${details.join(' &nbsp;•&nbsp; ')}</div>`
+        : "";
 
       return `
         <tr style="border-bottom: 1px solid #222222;">
           <td style="padding: 10px 0; color: #ffffff; font-family: 'Outfit', sans-serif; font-size: 13.5px;">
-            <strong>${item.name || "Artikal"}</strong>${detailsStr}
+            <strong>${escapeHtml(item.name || "Artikal")}</strong>${detailsHtml}
           </td>
-          <td style="padding: 10px 0; text-align: center; color: #a1a1aa; font-family: 'Outfit', sans-serif; font-size: 13.5px;">
+          <td style="padding: 10px 0; text-align: center; color: #a1a1aa; font-family: 'Outfit', sans-serif; font-size: 13.5px; vertical-align: top;">
             ${item.quantity || 1}
           </td>
-          <td style="padding: 10px 0; text-align: right; color: #ffffff; font-family: 'Outfit', sans-serif; font-size: 13.5px; font-weight: bold;">
+          <td style="padding: 10px 0; text-align: right; color: #ffffff; font-family: 'Outfit', sans-serif; font-size: 13.5px; font-weight: bold; vertical-align: top;">
             ${(item.price || 0) * (item.quantity || 1)} RSD
           </td>
         </tr>

@@ -524,7 +524,11 @@ export default function Checkout({ cart, clearCart }: CheckoutProps) {
     setPromoError(null);
   };
 
-  const sendOrderNotificationEmail = async (orderCode: string, overrideShippingCost?: number) => {
+  const sendOrderNotificationEmail = async (
+    orderCode: string,
+    overrideShippingCost?: number,
+    cartItemsOverride?: CartItem[]
+  ) => {
     const sentKey = `order_email_sent_${orderCode}`;
     if (localStorage.getItem(sentKey)) {
       console.log(`[Notification] Email already dispatched for ${orderCode}. Skipping.`);
@@ -540,10 +544,19 @@ export default function Checkout({ cart, clearCart }: CheckoutProps) {
           *,
           order_items (
             id,
+            product_id,
+            size_id,
+            color_id,
             quantity,
             price,
             products (
               name
+            ),
+            sizes (
+              name
+            ),
+            Colors (
+              Color
             )
           )
         `)
@@ -556,11 +569,76 @@ export default function Checkout({ cart, clearCart }: CheckoutProps) {
         return;
       }
 
-      const itemsForEmail = dbOrder.order_items?.map((item: any) => ({
-        name: item.products?.name || "Artikal",
-        quantity: item.quantity,
-        price: item.price
-      })) || [];
+      // Load fallback item details (size/color) from cart or localStorage (used for card redirects)
+      let fallbackItems: Array<{
+        productId?: number;
+        name?: string;
+        selectedSize?: string | null;
+        selectedColor?: string | null;
+        quantity?: number;
+        price?: number;
+      }> = [];
+
+      if (cartItemsOverride && cartItemsOverride.length > 0) {
+        fallbackItems = cartItemsOverride.map((ci) => ({
+          productId: Number(ci.id),
+          name: ci.name,
+          selectedSize: ci.selectedSize || null,
+          selectedColor: ci.selectedColor || null,
+          quantity: ci.quantity,
+          price: Number(ci.discount_price || ci.price)
+        }));
+      } else {
+        try {
+          const cachedItemsRaw = localStorage.getItem(`pending_order_items_${orderCode}`);
+          if (cachedItemsRaw) {
+            const parsed = JSON.parse(cachedItemsRaw);
+            if (Array.isArray(parsed)) {
+              fallbackItems = parsed;
+            }
+          }
+        } catch {
+          // ignore cache parse errors
+        }
+      }
+
+      const usedFallbackIndexes = new Set<number>();
+
+      const itemsForEmail = dbOrder.order_items?.map((item: any, idx: number) => {
+        const dbSizeName = item.sizes?.name || null;
+        const dbColorName =
+          item.Colors?.Color ||
+          item.Colors?.name ||
+          item.colors?.Color ||
+          item.colors?.name ||
+          null;
+
+        // Find matching fallback item if size or color wasn't joined from DB
+        let matchedFallback: (typeof fallbackItems)[number] | undefined;
+        if ((!dbSizeName || !dbColorName) && fallbackItems.length > 0) {
+          const byProductIdx = fallbackItems.findIndex(
+            (fi, fIdx) =>
+              !usedFallbackIndexes.has(fIdx) &&
+              fi.productId !== undefined &&
+              Number(fi.productId) === Number(item.product_id)
+          );
+          if (byProductIdx !== -1) {
+            usedFallbackIndexes.add(byProductIdx);
+            matchedFallback = fallbackItems[byProductIdx];
+          } else if (!usedFallbackIndexes.has(idx) && fallbackItems[idx]) {
+            usedFallbackIndexes.add(idx);
+            matchedFallback = fallbackItems[idx];
+          }
+        }
+
+        return {
+          name: item.products?.name || matchedFallback?.name || "Artikal",
+          quantity: item.quantity,
+          price: item.price,
+          selectedSize: dbSizeName || matchedFallback?.selectedSize || null,
+          selectedColor: dbColorName || matchedFallback?.selectedColor || null
+        };
+      }) || [];
 
       const hasFreeShippingNote = String(dbOrder.notes || '').toLowerCase().includes('besplatna dostava');
       const finalShippingCost = typeof overrideShippingCost === 'number'
@@ -585,6 +663,7 @@ export default function Checkout({ cart, clearCart }: CheckoutProps) {
           items: itemsForEmail
         })
       });
+      localStorage.removeItem(`pending_order_items_${orderCode}`);
       console.log("[Notification] Successfully dispatched order confirmation email.");
     } catch (err) {
       console.error("[Notification] Error dispatching order confirmation email:", err);
@@ -899,8 +978,15 @@ export default function Checkout({ cart, clearCart }: CheckoutProps) {
 
         // 2. Mapiraj artikle za order_items
         const orderItemsToInsert = cart.map((item) => {
-          const dbSize = item.sizes?.find(s => s.name === item.selectedSize);
-          const dbColor = item.colors?.find(c => c.name === item.selectedColor);
+          const normalizedSize = String(item.selectedSize || '').trim().toLowerCase();
+          const normalizedColor = String(item.selectedColor || '').trim().toLowerCase();
+
+          const dbSize = normalizedSize
+            ? item.sizes?.find(s => String(s.name || '').trim().toLowerCase() === normalizedSize)
+            : undefined;
+          const dbColor = normalizedColor
+            ? item.colors?.find(c => String(c.name || (c as any).Color || '').trim().toLowerCase() === normalizedColor)
+            : undefined;
           
           return {
             order_id: Number(orderId),
@@ -1045,6 +1131,23 @@ export default function Checkout({ cart, clearCart }: CheckoutProps) {
             // Store checkout context in localStorage
             localStorage.setItem("pending_order_code", orderCode);
             localStorage.setItem("pending_payment_id", paymentData.orderIdentification);
+            try {
+              localStorage.setItem(
+                `pending_order_items_${orderCode}`,
+                JSON.stringify(
+                  cart.map((item) => ({
+                    productId: Number(item.id),
+                    name: item.name,
+                    selectedSize: item.selectedSize || null,
+                    selectedColor: item.selectedColor || null,
+                    quantity: item.quantity,
+                    price: Number(item.discount_price || item.price)
+                  }))
+                )
+              );
+            } catch {
+              // ignore storage quota errors
+            }
             
             // Redirect user to RaiAccept hosted checkout page
             window.location.href = paymentData.checkoutUrl || `https://payment.raiaccept.com/?orderId=${paymentData.orderIdentification}`;
@@ -1055,7 +1158,7 @@ export default function Checkout({ cart, clearCart }: CheckoutProps) {
         }
 
         setOrderNumber(orderCode);
-        sendOrderNotificationEmail(orderCode, shippingCost);
+        sendOrderNotificationEmail(orderCode, shippingCost, cart);
         setStep('success');
         clearCart();
       } catch (err: any) {
