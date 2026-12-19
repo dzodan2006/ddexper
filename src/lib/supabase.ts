@@ -9,10 +9,14 @@ const rawUrl =
 // Čistimo URL ako sadrži /rest/v1/ na kraju jer ga SDK sam dodaje
 const supabaseUrl = rawUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '');
 
-const supabaseAnonKey = 
+const supabasePublicKey = 
+  (import.meta.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY as string | undefined) ||
+  (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ||
   (import.meta.env.NEXT_PUBLIC_SUPABASE_ANON_KEY as string | undefined) ||
   (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ||
-  (typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_SUPABASE_ANON_KEY : '') ||
+  (typeof process !== 'undefined'
+    ? (process.env?.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env?.NEXT_PUBLIC_SUPABASE_ANON_KEY)
+    : '') ||
   '';
 
 // Provera da li su kredencijali zaista validni i nisu placeholderi
@@ -22,15 +26,16 @@ const isRealUrl = supabaseUrl &&
                   !supabaseUrl.includes('placeholder-project') &&
                   supabaseUrl !== '';
 
-const isRealKey = supabaseAnonKey && 
-                  !supabaseAnonKey.includes('your-anon-key') && 
-                  !supabaseAnonKey.includes('placeholder-key') &&
-                  supabaseAnonKey !== '';
+const isRealKey = supabasePublicKey && 
+                  !supabasePublicKey.includes('your-anon-key') && 
+                  !supabasePublicKey.includes('sb_publishable_your_key_here') &&
+                  !supabasePublicKey.includes('placeholder-key') &&
+                  supabasePublicKey !== '';
 
 export const isSupabaseConfigured = !!(isRealUrl && isRealKey);
 
 if (!isSupabaseConfigured) {
-  console.warn('Supabase credentials missing or invalid! Ensure NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY are configured.');
+  console.warn('Supabase credentials missing or invalid! Ensure NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY (or legacy ANON_KEY) are configured.');
 }
 
 // Custom mock graditelj koji bezbedno presreće ulančane query pozive
@@ -85,6 +90,6 @@ const mockSupabase = {
 };
 
 export const supabase = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey)
+  ? createClient(supabaseUrl, supabasePublicKey)
   : (mockSupabase as any);
 

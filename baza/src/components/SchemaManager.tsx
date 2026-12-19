@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Category, Size, Product, Color } from '../types';
-import { supabase } from '../supabaseClient';
+import { supabase, getOwnerAuthHeaders } from '../supabaseClient';
 import { Layers, Plus, Trash2, Hash, RefreshCw, CheckCircle2, AlertTriangle, ListOrdered, GripVertical, ChevronUp, ChevronDown, Check, RotateCcw } from 'lucide-react';
 
 interface SchemaManagerProps {
@@ -157,7 +157,7 @@ export default function SchemaManager({ categories, sizes, colors, products, onR
       try {
         const response = await fetch(`/api/admin/categories/${catId}`, {
           method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' }
+          headers: getOwnerAuthHeaders({ 'Content-Type': 'application/json' })
         });
         if (response.ok) {
           const resData = await response.json();

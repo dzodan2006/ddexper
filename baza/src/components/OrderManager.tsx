@@ -4,7 +4,7 @@
  */
 
 import React, { useState } from 'react';
-import { supabase } from '../supabaseClient';
+import { supabase, getOwnerAuthHeaders } from '../supabaseClient';
 import { Order, OrderItem, Product, Size, Color } from '../types';
 import { 
   ShoppingBag, 
@@ -79,7 +79,10 @@ export default function OrderManager({
 
     try {
       // 1. Try server-side deletion
-      const res = await fetch(`/api/admin/orders/${order.id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/admin/orders/${order.id}`, {
+        method: 'DELETE',
+        headers: getOwnerAuthHeaders()
+      });
       if (!res.ok) {
         // Direct database fallback: delete items then order
         await supabase.from('order_items').delete().eq('order_id', order.id);

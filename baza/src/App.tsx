@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { supabase, getClientConfig, updateClientConfig, DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON, DEFAULT_SUPABASE_SERVICE_ROLE, DEFAULT_SUPABASE_JWT_SECRET } from './supabaseClient';
+import { supabase, getClientConfig, fetchServerSupabaseStatus, getOwnerAuthHeaders, type ServerSupabaseStatus } from './supabaseClient';
 import { Product, Category, Size, ProductImage, Color, Order } from './types';
 import { sortCategories, sortProductsByCustomOrder } from '../../src/lib/categories';
 import ProductList from './components/ProductList';
@@ -45,10 +45,10 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Supabase client settings state
-  const [config, setConfig] = useState(getClientConfig());
+  // Server-side Supabase status state (never contains actual secret values)
+  const [config] = useState(getClientConfig());
+  const [serverStatus, setServerStatus] = useState<ServerSupabaseStatus | null>(null);
   const [isDbSettingsOpen, setIsDbSettingsOpen] = useState(false);
-  const [customUrl, setCustomUrl] = useState(config.url);
 
   // Modals & Forms State
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -236,6 +236,9 @@ export default function App() {
 
   useEffect(() => {
     loadAllData();
+    fetchServerSupabaseStatus().then(status => {
+      if (status) setServerStatus(status);
+    });
   }, []);
 
   // Delete product action
@@ -247,7 +250,7 @@ export default function App() {
       try {
         const res = await fetch(`/api/admin/products/${id}`, {
           method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' }
+          headers: getOwnerAuthHeaders({ 'Content-Type': 'application/json' })
         });
         if (res.ok) {
           const resData = await res.json();
@@ -330,10 +333,9 @@ export default function App() {
     loadAllData(true);
   };
 
-  const handleKeyModeChange = (mode: 'anon' | 'service_role') => {
-    updateClientConfig(config.url, mode);
-    const newConfig = getClientConfig();
-    setConfig(newConfig);
+  const refreshServerStatus = async () => {
+    const status = await fetchServerSupabaseStatus();
+    if (status) setServerStatus(status);
     loadAllData(true);
   };
 
@@ -458,46 +460,34 @@ export default function App() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 gap-y-4">
               <div className="space-y-3">
-                <span className="text-xs font-bold text-zinc-400 uppercase tracking-wider block">Izbor modusa rada ključa:</span>
-                
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {/* Anon Key toggler */}
-                  <button
-                    type="button"
-                    onClick={() => handleKeyModeChange('anon')}
-                    className={`p-3 rounded-xl border text-left transition-all ${
-                      config.keyMode === 'anon'
-                        ? 'border-indigo-500 bg-indigo-500/15 text-indigo-200 font-bold shadow-xs'
-                        : 'border-zinc-800 bg-zinc-950/60 hover:bg-zinc-800/50 text-zinc-300'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-bold mb-1">
-                      <span className="w-2 h-2 rounded-full bg-zinc-500"></span>
-                      Standard (Anon)
+                <span className="text-xs font-bold text-zinc-400 uppercase tracking-wider block">Aktivni serverski režim ključeva:</span>
+                <div className="p-3.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold">
+                      <span className={`w-2 h-2 rounded-full ${serverStatus?.hasPrivilegedKey ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
+                      <span>
+                        {serverStatus?.keyMode === 'secret'
+                          ? 'Novi sistem: Secret Key (server-side)'
+                          : serverStatus?.keyMode === 'service_role'
+                          ? 'Stari sistem: Service Role (server-side)'
+                          : serverStatus?.keyMode === 'publishable'
+                          ? 'Publishable Key (standardni RLS)'
+                          : serverStatus?.keyMode === 'anon'
+                          ? 'Anon Key (standardni RLS)'
+                          : 'Provera serverske konekcije...'}
+                      </span>
                     </div>
-                    <p className="text-[10px] text-zinc-400 leading-normal">
-                      Koristi anonimni ključ. Ukoliko je RLS aktivan na tabelama bez javnih polisa, modifikacije će biti odbijene.
-                    </p>
-                  </button>
-
-                  {/* Service Role Key toggler */}
-                  <button
-                    type="button"
-                    onClick={() => handleKeyModeChange('service_role')}
-                    className={`p-3 rounded-xl border text-left transition-all ${
-                      config.keyMode === 'service_role'
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200 font-bold shadow-xs'
-                        : 'border-zinc-800 bg-zinc-950/60 hover:bg-zinc-800/50 text-zinc-300'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-bold mb-1 text-emerald-400">
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                      Admin (Service Role)
-                    </div>
-                    <p className="text-[10px] text-zinc-400 leading-normal">
-                      Zaobilazi RLS polise. Neophodno za nesmetano ubacivanje, izmene i brisanje proizvoda i veličina.
-                    </p>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={refreshServerStatus}
+                      className="text-[10px] font-semibold px-2 py-0.5 rounded bg-zinc-900/70 hover:bg-zinc-800 text-zinc-200 border border-zinc-700 cursor-pointer"
+                    >
+                      Osveži
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-zinc-300 leading-normal">
+                    Svi administrativni upiti iz ovog panela prolaze bezbedno kroz server (<code className="font-mono">/api/baza/query</code>). Tajni ključevi se nikada ne šalju u pregledač.
+                  </p>
                 </div>
               </div>
 
@@ -506,16 +496,28 @@ export default function App() {
                 <div>
                   <h4 className="text-xs font-bold text-zinc-300 flex items-center gap-1.5 mb-2">
                     <Key className="h-3.5 w-3.5 text-zinc-400" />
-                    Kredencijali vaše baze podataka:
+                    Status Supabase konfiguracije:
                   </h4>
-                  <div className="space-y-1 text-[10px] font-mono text-zinc-400 bg-zinc-900 p-2.5 rounded-lg border border-zinc-800 select-all overflow-x-auto max-w-full">
-                    <div><span className="font-bold text-zinc-300">Endpoint:</span> {config.url}</div>
-                    <div><span className="font-bold text-zinc-300">Project Key Secret:</span> {DEFAULT_SUPABASE_JWT_SECRET}</div>
-                    <div><span className="font-bold text-zinc-300">Service Key Status:</span> eyJhbGciOi... 🔒 (Učitano i bezbedno)</div>
+                  <div className="space-y-1 text-[10px] font-mono text-zinc-400 bg-zinc-900 p-2.5 rounded-lg border border-zinc-800 overflow-x-auto max-w-full">
+                    <div><span className="font-bold text-zinc-300">Endpoint:</span> {serverStatus?.url || config.url || 'Nije podešen'}</div>
+                    <div>
+                      <span className="font-bold text-zinc-300">Javni ključ (sajt):</span>{' '}
+                      {serverStatus?.hasPublishableKey
+                        ? 'Publishable Key aktivan'
+                        : serverStatus?.hasLegacyAnonKey
+                        ? 'Legacy Anon Key aktivan'
+                        : 'Nije detektovan'}
+                    </div>
+                    <div>
+                      <span className="font-bold text-zinc-300">Tajni ključ (server):</span>{' '}
+                      {serverStatus?.hasPrivilegedKey
+                        ? 'Aktivan na serveru (zaštićen)'
+                        : 'Nije podešen — dodajte SUPABASE_SECRET_KEY'}
+                    </div>
                   </div>
                 </div>
                 <p className="text-[9.5px] text-zinc-500 leading-normal mt-3">
-                  * Admin panel se povezuje klijentski i ne deli saznanja o vašim ključevima van ove sesije. Koristi se isključivo za administraciju.
+                  * Za prelazak na novi sistem postavite <code className="font-mono">NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code> i <code className="font-mono">SUPABASE_SECRET_KEY</code> u podešavanjima okruženja.
                 </p>
               </div>
             </div>

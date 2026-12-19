@@ -8,7 +8,8 @@ import { createClient } from "@supabase/supabase-js";
 dotenv.config();
 
 // Initialize Supabase client for Server API functions
-// Prioritizes NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to bypass RLS securely on backend
+// Supports NEW Supabase keys (SUPABASE_SECRET_KEY / NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)
+// as well as LEGACY keys (SUPABASE_SERVICE_ROLE_KEY / NEXT_PUBLIC_SUPABASE_ANON_KEY).
 const rawSupabaseUrl = 
   process.env.NEXT_PUBLIC_SUPABASE_URL || 
   process.env.SUPABASE_URL || 
@@ -16,21 +17,48 @@ const rawSupabaseUrl =
   "";
 const supabaseUrl = rawSupabaseUrl.replace(/\/rest\/v1\/?$/, "").replace(/\/$/, "");
 
+const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY || "";
 const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
+const supabasePublishableKey =
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  "";
+const supabaseAnonKey =
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  "";
 
-// Server prefers SUPABASE_SERVICE_ROLE_KEY to bypass RLS for administrative endpoints,
-// falling back to anon key if service role is not provided.
-const serverSupabaseKey = supabaseServiceRoleKey || supabaseAnonKey;
+// Server prefers new SUPABASE_SECRET_KEY, then legacy SUPABASE_SERVICE_ROLE_KEY,
+// falling back to publishable/anon key if neither privileged key is set.
+const privilegedServerKey = supabaseSecretKey || supabaseServiceRoleKey;
+const publicServerKey = supabasePublishableKey || supabaseAnonKey;
+const serverSupabaseKey = privilegedServerKey || publicServerKey;
+
+const serverKeyMode: "secret" | "service_role" | "publishable" | "anon" | "none" =
+  supabaseSecretKey
+    ? "secret"
+    : supabaseServiceRoleKey
+    ? "service_role"
+    : supabasePublishableKey
+    ? "publishable"
+    : supabaseAnonKey
+    ? "anon"
+    : "none";
+
+const isPlaceholderKey = (k: string) =>
+  !k ||
+  k.includes("your-anon-key") ||
+  k.includes("your-service-role-key") ||
+  k.includes("sb_publishable_your_key_here") ||
+  k.includes("sb_secret_your_key_here") ||
+  k.includes("placeholder-key");
 
 const isSupabaseConfigured = !!(
   supabaseUrl &&
   supabaseUrl.startsWith("https://") &&
   !supabaseUrl.includes("your-project-id") &&
   !supabaseUrl.includes("placeholder-project") &&
-  serverSupabaseKey &&
-  !serverSupabaseKey.includes("your-anon-key") &&
-  !serverSupabaseKey.includes("placeholder-key")
+  !isPlaceholderKey(serverSupabaseKey)
 );
 
 export const supabase = isSupabaseConfigured
@@ -42,9 +70,9 @@ export const supabase = isSupabaseConfigured
     })
   : null;
 
-// Explicit admin client when service role key is present
-export const supabaseAdmin = (isSupabaseConfigured && supabaseServiceRoleKey)
-  ? createClient(supabaseUrl, supabaseServiceRoleKey, {
+// Explicit admin client when secret or service role key is present
+export const supabaseAdmin = (isSupabaseConfigured && privilegedServerKey && !isPlaceholderKey(privilegedServerKey))
+  ? createClient(supabaseUrl, privilegedServerKey, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
@@ -53,11 +81,13 @@ export const supabaseAdmin = (isSupabaseConfigured && supabaseServiceRoleKey)
   : supabase;
 
 if (!supabase) {
-  console.warn("[Server Supabase] Supabase credentials missing or invalid in server environment. Ensure NEXT_PUBLIC_SUPABASE_URL is configured.");
-} else if (supabaseServiceRoleKey) {
-  console.log("[Server Supabase] Client successfully initialized with SUPABASE_SERVICE_ROLE_KEY (RLS bypass enabled).");
+  console.warn("[Server Supabase] Supabase credentials missing or invalid in server environment. Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY (or legacy SUPABASE_SERVICE_ROLE_KEY).");
+} else if (serverKeyMode === "secret") {
+  console.log("[Server Supabase] Initialized with new SUPABASE_SECRET_KEY (server-only, RLS bypass enabled).");
+} else if (serverKeyMode === "service_role") {
+  console.log("[Server Supabase] Initialized with legacy SUPABASE_SERVICE_ROLE_KEY (server-only, RLS bypass enabled).");
 } else {
-  console.log("[Server Supabase] Client initialized with NEXT_PUBLIC_SUPABASE_ANON_KEY (Standard RLS active).");
+  console.log(`[Server Supabase] Initialized with ${serverKeyMode} key (standard RLS active). Set SUPABASE_SECRET_KEY for full server admin access.`);
 }
 
 const app = express();
@@ -370,7 +400,7 @@ app.get(["/product/:id", "/proizvod/:id"], async (req, res, next) => {
 
 
 // Owner Authentication Session Helpers
-const OWNER_SESSION_SECRET = process.env.OWNER_SESSION_SECRET || "dddesign_owner_portal_super_secret_auth_key_2026";
+const OWNER_SESSION_SECRET = process.env.OWNER_SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 
 function createOwnerToken(user: { id: any; username: string }) {
   const payload = {
@@ -389,7 +419,11 @@ function verifyOwnerToken(token: string) {
   if (parts.length !== 2) return null;
   const [body, signature] = parts;
   const expectedSig = crypto.createHmac("sha256", OWNER_SESSION_SECRET).update(body).digest("base64url");
-  if (signature !== expectedSig) return null;
+  const sigBuf = Buffer.from(signature);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
   try {
     const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf-8"));
     if (payload.exp && Date.now() > payload.exp) return null;
@@ -397,6 +431,27 @@ function verifyOwnerToken(token: string) {
   } catch {
     return null;
   }
+}
+
+function extractOwnerToken(req: express.Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    return authHeader.slice(7).trim();
+  }
+  return null;
+}
+
+function requireOwnerAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const token = extractOwnerToken(req);
+  if (!token) {
+    return res.status(401).json({ success: false, error: "Autorizacija je obavezna." });
+  }
+  const payload = verifyOwnerToken(token);
+  if (!payload) {
+    return res.status(401).json({ success: false, error: "Sesija je istekla ili je nevažeća." });
+  }
+  (req as any).ownerUser = payload;
+  return next();
 }
 
 // Endpoint to authenticate owner from 'accounts' table securely on backend
@@ -480,6 +535,177 @@ app.post("/api/owner/verify-session", async (req, res) => {
   }
 });
 
+// Safe Owner Portal status endpoint (NEVER exposes actual keys)
+app.get("/api/baza/status", requireOwnerAuth, (_req, res) => {
+  return res.json({
+    success: true,
+    configured: isSupabaseConfigured,
+    url: supabaseUrl || "",
+    keyMode: serverKeyMode,
+    hasPrivilegedKey: !!(privilegedServerKey && !isPlaceholderKey(privilegedServerKey)),
+    hasPublishableKey: !!(supabasePublishableKey && !isPlaceholderKey(supabasePublishableKey)),
+    hasLegacyAnonKey: !!(supabaseAnonKey && !isPlaceholderKey(supabaseAnonKey))
+  });
+});
+
+// Authenticated server-side Supabase proxy for the /vlasnici Owner Portal
+// Keeps SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY strictly on the server
+const BAZA_ALLOWED_TABLES = new Set([
+  "categories",
+  "sizes",
+  "Colors",
+  "colors",
+  "products",
+  "product_images",
+  "product_sizes",
+  "Product_colors",
+  "product_colors",
+  "orders",
+  "order_items",
+  "promo_codes",
+  "Newsletter_list",
+  "newsletter_list",
+  "newsletter_subscribers"
+]);
+
+const BAZA_ALLOWED_ACTIONS = new Set(["select", "insert", "update", "upsert", "delete"]);
+const BAZA_ALLOWED_FILTERS = new Set(["eq", "neq", "gt", "gte", "lt", "lte", "like", "ilike", "is", "in", "or"]);
+const SAFE_IDENTIFIER_RE = /^[a-zA-Z0-9_]+$/;
+const SAFE_SELECT_RE = /^[a-zA-Z0-9_*,().:\s-]+$/;
+
+app.post("/api/baza/query", requireOwnerAuth, async (req, res) => {
+  try {
+    const db = supabaseAdmin || supabase;
+    if (!db) {
+      return res.status(500).json({
+        data: null,
+        error: { message: "Baza podataka nije konfigurisana na serveru." }
+      });
+    }
+
+    const { table, action, selectColumns, payload, filters, orders, limitCount, rangeSpec, singleMode } = req.body || {};
+
+    if (typeof table !== "string" || !BAZA_ALLOWED_TABLES.has(table)) {
+      return res.status(403).json({
+        data: null,
+        error: { message: "Tabela nije dozvoljena." }
+      });
+    }
+
+    if (typeof action !== "string" || !BAZA_ALLOWED_ACTIONS.has(action)) {
+      return res.status(400).json({
+        data: null,
+        error: { message: "Nepoznata operacija." }
+      });
+    }
+
+    const safeSelect =
+      typeof selectColumns === "string" && selectColumns.trim() && SAFE_SELECT_RE.test(selectColumns)
+        ? selectColumns.trim()
+        : undefined;
+
+    let query: any;
+    const tableRef = db.from(table);
+
+    if (action === "select") {
+      query = tableRef.select(safeSelect || "*");
+    } else if (action === "insert") {
+      if (payload === undefined || payload === null) {
+        return res.status(400).json({ data: null, error: { message: "Nedostaju podaci za upis." } });
+      }
+      query = tableRef.insert(payload);
+      if (safeSelect !== undefined) query = query.select(safeSelect);
+    } else if (action === "upsert") {
+      if (payload === undefined || payload === null) {
+        return res.status(400).json({ data: null, error: { message: "Nedostaju podaci za čuvanje." } });
+      }
+      query = tableRef.upsert(payload);
+      if (safeSelect !== undefined) query = query.select(safeSelect);
+    } else if (action === "update") {
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        return res.status(400).json({ data: null, error: { message: "Nedostaju podaci za izmenu." } });
+      }
+      query = tableRef.update(payload);
+      if (safeSelect !== undefined) query = query.select(safeSelect);
+    } else if (action === "delete") {
+      query = tableRef.delete();
+      if (safeSelect !== undefined) query = query.select(safeSelect);
+    }
+
+    const filterList = Array.isArray(filters) ? filters : [];
+    if ((action === "update" || action === "delete") && filterList.length === 0) {
+      return res.status(400).json({
+        data: null,
+        error: { message: "Izmena ili brisanje bez filtera nije dozvoljeno." }
+      });
+    }
+
+    for (const f of filterList) {
+      if (!f || typeof f.op !== "string" || !BAZA_ALLOWED_FILTERS.has(f.op)) {
+        return res.status(400).json({ data: null, error: { message: "Nevažeći filter." } });
+      }
+      if (f.op === "or") {
+        if (typeof f.value !== "string" || !f.value.trim()) {
+          return res.status(400).json({ data: null, error: { message: "Nevažeći OR filter." } });
+        }
+        query = query.or(f.value);
+      } else {
+        if (typeof f.column !== "string" || !SAFE_IDENTIFIER_RE.test(f.column)) {
+          return res.status(400).json({ data: null, error: { message: "Nevažeći naziv kolone." } });
+        }
+        query = query[f.op](f.column, f.value);
+      }
+    }
+
+    if (Array.isArray(orders)) {
+      for (const o of orders) {
+        if (!o || typeof o.column !== "string" || !SAFE_IDENTIFIER_RE.test(o.column)) {
+          return res.status(400).json({ data: null, error: { message: "Nevažeći kriterijum sortiranja." } });
+        }
+        query = query.order(o.column, { ascending: o.ascending !== false });
+      }
+    }
+
+    if (typeof limitCount === "number" && Number.isFinite(limitCount) && limitCount >= 0 && limitCount <= 10000) {
+      query = query.limit(Math.floor(limitCount));
+    }
+
+    if (
+      Array.isArray(rangeSpec) &&
+      rangeSpec.length === 2 &&
+      typeof rangeSpec[0] === "number" &&
+      typeof rangeSpec[1] === "number"
+    ) {
+      query = query.range(Math.max(0, Math.floor(rangeSpec[0])), Math.max(0, Math.floor(rangeSpec[1])));
+    }
+
+    if (singleMode === "single") {
+      query = query.single();
+    } else if (singleMode === "maybeSingle") {
+      query = query.maybeSingle();
+    }
+
+    const { data, error } = await query;
+    return res.json({
+      data: data ?? null,
+      error: error
+        ? {
+            message: error.message,
+            code: error.code,
+            details: error.details,
+            hint: error.hint
+          }
+        : null
+    });
+  } catch (err: any) {
+    console.error("[Baza Proxy] Query exception:", err);
+    return res.status(500).json({
+      data: null,
+      error: { message: err?.message || "Greška pri izvršavanju upita na serveru." }
+    });
+  }
+});
+
 // Endpoint to delete order and associated order_items securely from database
 app.delete("/api/admin/orders/:id", async (req, res) => {
   try {
@@ -523,8 +749,8 @@ app.delete("/api/admin/orders/:id", async (req, res) => {
   }
 });
 
-// Endpoint to delete category securely from database (bypasses RLS with service role)
-app.delete("/api/admin/categories/:id", async (req, res) => {
+// Endpoint to delete category securely from database (bypasses RLS on server with Secret/Service Role key)
+app.delete("/api/admin/categories/:id", requireOwnerAuth, async (req, res) => {
   try {
     const { id } = req.params;
     if (!id) {
@@ -630,8 +856,8 @@ app.delete("/api/admin/categories/:id", async (req, res) => {
   }
 });
 
-// Endpoint to delete product securely from database (bypasses RLS with service role and cascades child tables)
-app.delete("/api/admin/products/:id", async (req, res) => {
+// Endpoint to delete product securely from database (bypasses RLS on server with Secret/Service Role key)
+app.delete("/api/admin/products/:id", requireOwnerAuth, async (req, res) => {
   try {
     const { id } = req.params;
     if (!id) {

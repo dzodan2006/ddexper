@@ -2,6 +2,8 @@ import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Home, ShieldCheck, Lock, User, Eye, EyeOff, LogOut, Check, AlertCircle, Loader2 } from 'lucide-react';
 
+import { setOwnerAuthToken } from '../../baza/src/supabaseClient';
+
 const BazaApp = lazy(() => import('../../baza/src/App'));
 
 const STORAGE_KEY = 'dddesign_owner_token';
@@ -47,6 +49,7 @@ export default function OwnerPortal() {
         if (res.ok) {
           const data = await res.json();
           if (data.success && data.user) {
+            setOwnerAuthToken(token);
             setCurrentUser(data.user);
             setIsAuthenticated(true);
             return;
@@ -54,11 +57,13 @@ export default function OwnerPortal() {
         }
 
         // Invalid or expired token
+        setOwnerAuthToken(null);
         localStorage.removeItem(STORAGE_KEY);
         sessionStorage.removeItem(STORAGE_KEY);
         setIsAuthenticated(false);
       } catch (err) {
         console.error('Session verify error:', err);
+        setOwnerAuthToken(null);
         setIsAuthenticated(false);
       }
     }
@@ -108,6 +113,7 @@ export default function OwnerPortal() {
         localStorage.removeItem(REMEMBER_KEY);
       }
 
+      setOwnerAuthToken(data.token);
       setCurrentUser(data.user);
       setIsAuthenticated(true);
       setPassword('');
@@ -120,6 +126,7 @@ export default function OwnerPortal() {
   };
 
   const handleLogout = () => {
+    setOwnerAuthToken(null);
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(REMEMBER_KEY);
     sessionStorage.removeItem(STORAGE_KEY);
